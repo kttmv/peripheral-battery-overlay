@@ -9,7 +9,7 @@ import winreg
 
 import hid
 import pystray
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageTk
 from battery import battery, headset_battery
 
 DEVICES = {
@@ -17,14 +17,31 @@ DEVICES = {
     'V9 PRO': (20, headset_battery),
 }
 
-def status_lines(levels, preview=False):
-    lines = []
+def status_rows(levels, preview=False):
+    rows = {}
     for name, (threshold, _) in DEVICES.items():
         level = levels[name]
         if preview or (level is not None and level < threshold):
             value = 'Нет ответа' if level is None else f'{level} %'
-            lines.append(f'{name} · {value}')
-    return lines
+            rows[name] = f'{name} · {value}'
+    return rows
+
+def device_icon(name, size):
+    # Draw at 4x on a 24-unit grid to retain smooth edges at small DPI sizes.
+    image = Image.new('RGBA', (96, 96))
+    draw = ImageDraw.Draw(image)
+    if name == 'KD65A':
+        color = '#99dbef'
+        draw.rounded_rectangle((4, 20, 91, 75), radius=9, outline=color, width=7)
+        for x in (18, 34, 50, 66):
+            draw.rounded_rectangle((x, 33, x + 8, 41), radius=2, fill=color)
+        draw.rounded_rectangle((25, 52, 71, 59), radius=3, fill=color)
+    else:
+        color = '#c8b6ff'
+        draw.arc((10, 7, 85, 84), 180, 360, fill=color, width=9)
+        for x in (10, 65):
+            draw.rounded_rectangle((x, 43, x + 20, 82), radius=8, fill=color)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 def startup_enabled(item=None):
@@ -54,9 +71,17 @@ def main():
     root.overrideredirect(True)
     root.attributes('-topmost', True)
     root.attributes('-alpha', 0.94)
-    label = tk.Label(root, bg='#222733', fg='#fff0cf', padx=10, pady=5,
-                     font=('Segoe UI', 10))
-    label.pack()
+    panel = tk.Frame(root, bg='#222733', padx=9, pady=4)
+    panel.pack()
+    icon_size = max(16, round(root.winfo_fpixels('13.5p')))
+    icons = {name: ImageTk.PhotoImage(device_icon(name, icon_size)) for name in DEVICES}
+    labels = {}
+    for index, name in enumerate(DEVICES):
+        row = tk.Label(panel, image=icons[name], compound='left', anchor='w',
+                       bg='#222733', fg='#fff0cf', padx=0, pady=1,
+                       borderwidth=0, font=('Segoe UI', 10))
+        row.grid(row=index, column=0, sticky='w')
+        labels[name] = row
     root.geometry("1x1+32000+32000")
     root.deiconify()
     root.update_idletasks()
@@ -105,18 +130,23 @@ def main():
                 busy.discard(name)
                 levels[name] = level
                 next_poll[name] = now + (60 if level is not None else 15)
-                tray.title = '\n'.join(status_lines(levels, preview=True))
+                tray.title = '\n'.join(status_rows(levels, preview=True).values())
         for name in DEVICES:
             if now >= next_poll[name] and name not in busy:
                 busy.add(name)
                 threading.Thread(target=read, args=(name,), daemon=True).start()
-        lines = status_lines(levels, now < preview_until)
-        if lines:
-            label.config(text='\n'.join('🔋  ' + line for line in lines))
+        rows = status_rows(levels, now < preview_until)
+        if rows:
+            for name, label in labels.items():
+                if name in rows:
+                    label.config(text='  ' + rows[name])
+                    label.grid()
+                else:
+                    label.grid_remove()
             root.update_idletasks()
             rect = wintypes.RECT()
             user.SystemParametersInfoW(48,0,ctypes.byref(rect),0)
-            w,h = label.winfo_reqwidth(),label.winfo_reqheight()
+            w,h = panel.winfo_reqwidth(),panel.winfo_reqheight()
             root.geometry(f'{w}x{h}+{rect.right-w-12}+{rect.bottom-h-12}')
             if root.state() == "withdrawn":
                 root.deiconify()
